@@ -1,0 +1,5 @@
+module KestrelCore [system] {
+    header "shim.h"
+    link "kestrel-core-1.0"
+    export *
+}

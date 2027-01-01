@@ -1,0 +1,10 @@
+{
+  global:
+    resin_test_target_function;
+    resin_test_target_nop_function_a;
+    resin_test_target_nop_function_b;
+    resin_test_target_nop_function_c;
+
+  local:
+    *;
+};

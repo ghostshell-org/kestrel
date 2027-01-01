@@ -1,0 +1,5 @@
+module Kestrel
+plugin kestrel-qml
+classname KestrelQmlPlugin
+typeinfo plugins.qmltypes
+designersupported

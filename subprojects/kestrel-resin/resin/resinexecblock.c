@@ -1,0 +1,502 @@
+/*
+ * Copyright (C) 2014-2026 Ole André Vadla Ravnås <oleavr@nowsecure.com>
+ *
+ * Licence: wxWindows Library Licence, Version 3.1
+ */
+
+#include "resincodestore-priv.h"
+
+#include <string.h>
+
+static ResinExecBlockFlags resin_exec_block_query_inherited_flags (
+    ResinExecBlock * reference, gconstpointer real_address);
+static void resin_exec_block_propagate_exclusive_access_state (
+    ResinExecBlock * block);
+
+ResinExecBlock *
+_resin_exec_block_build (ResinExecCtx * ctx,
+                       gpointer real_address,
+                       ResinExecBlockFlags flags)
+{
+  ResinExecBlock * block;
+  const ResinStalkerCacheUnit * unit;
+  ResinImageAdoption adoption;
+  ResinExecBlock * image_block;
+  ResinCachedBlockLookup lookup;
+
+  flags |= resin_exec_block_query_inherited_flags (ctx->store->block_list,
+      real_address);
+
+  unit = _resin_code_store_find_cache_unit (ctx->store, ctx, real_address,
+      flags);
+  adoption = (unit != NULL)
+      ? _resin_code_store_adopt_image_block (ctx->store, ctx, unit,
+          GSIZE_TO_POINTER (_resin_stalker_encode_code_address (
+            RESIN_ADDRESS (real_address), flags)),
+          &image_block)
+      : RESIN_IMAGE_ADOPTION_UNAVAILABLE;
+  if (adoption == RESIN_IMAGE_ADOPTION_DONE)
+  {
+    block = image_block;
+    g_atomic_int_inc (&ctx->stalker->cached_block_loads);
+  }
+  else if (adoption == RESIN_IMAGE_ADOPTION_DEFERRED)
+  {
+    block = image_block;
+  }
+  else
+  {
+    block = _resin_exec_block_new (ctx, real_address, flags);
+
+    lookup = (unit != NULL && adoption != RESIN_IMAGE_ADOPTION_REJECTED)
+        ? _resin_cached_block_load (ctx, block, unit)
+        : RESIN_CACHED_BLOCK_MISSING;
+    if (unit == NULL ||
+        lookup == RESIN_CACHED_BLOCK_WITHHOLDING ||
+        lookup == RESIN_CACHED_BLOCK_DEFERRED)
+    {
+      _resin_exec_ctx_compile_new_block (ctx, block);
+    }
+    else if (lookup == RESIN_CACHED_BLOCK_MISSING)
+    {
+      _resin_block_recorder_start (&ctx->store->recorder, unit);
+      _resin_exec_ctx_compile_new_block (ctx, block);
+      _resin_block_recorder_finish (&ctx->store->recorder, block);
+    }
+    else
+    {
+      g_atomic_int_inc (&ctx->stalker->cached_block_loads);
+    }
+
+    _resin_exec_block_commit (block);
+
+    if (adoption != RESIN_IMAGE_ADOPTION_UNAVAILABLE)
+      _resin_exec_block_forward (image_block, block);
+  }
+
+  resin_exec_block_propagate_exclusive_access_state (block);
+
+  return block;
+}
+
+static ResinExecBlockFlags
+resin_exec_block_query_inherited_flags (ResinExecBlock * reference,
+                                      gconstpointer real_address)
+{
+  ResinExecBlock * cur;
+
+  for (cur = reference; cur != NULL; cur = cur->next)
+  {
+    if ((cur->flags & RESIN_EXEC_BLOCK_USES_EXCLUSIVE_ACCESS) == 0)
+      return 0;
+
+    if ((const guint8 *) real_address >= cur->real_start &&
+        (const guint8 *) real_address < cur->real_start + cur->real_size)
+    {
+      return RESIN_EXEC_BLOCK_USES_EXCLUSIVE_ACCESS;
+    }
+  }
+
+  return 0;
+}
+
+ResinExecBlock *
+_resin_exec_block_new (ResinExecCtx * ctx,
+                     gpointer real_address,
+                     ResinExecBlockFlags flags)
+{
+  ResinCodeStore * store = ctx->store;
+  ResinStalker * stalker = store->stalker;
+  ResinExecBlock * block;
+  ResinCodeSlab * code_slab;
+  ResinSlowSlab * slow_slab;
+  ResinDataSlab * data_slab;
+  gpointer trampoline;
+  gsize code_available, slow_available;
+
+  _resin_code_store_maybe_create_new_code_slabs (store, ctx);
+  _resin_code_store_maybe_create_new_data_slab (store);
+
+  code_slab = store->code_slab;
+  slow_slab = store->slow_slab;
+  data_slab = store->data_slab;
+
+  _resin_slab_reserve (&code_slab->slab,
+      _resin_code_slab_compute_entry_padding (code_slab));
+  trampoline =
+      _resin_slab_reserve (&code_slab->slab, RESIN_STALKER_TRAMPOLINE_SIZE);
+
+  code_available = _resin_slab_available (&code_slab->slab);
+  slow_available = _resin_slab_available (&slow_slab->slab);
+
+  block = _resin_slab_reserve (&data_slab->slab, sizeof (ResinExecBlock));
+
+  block->next = store->block_list;
+  store->block_list = block;
+
+  block->store = store;
+  block->code_slab = code_slab;
+  block->slow_slab = slow_slab;
+
+  block->real_start = real_address;
+  block->code_start = _resin_slab_cursor (&code_slab->slab);
+  block->slow_start = _resin_slab_cursor (&slow_slab->slab);
+
+  block->flags = flags;
+#ifdef RESIN_HAVE_ENCODED_IC_ENTRIES
+  _resin_exec_block_encode_ic_entry (block);
+#endif
+
+  _resin_stalker_thaw (stalker, trampoline,
+      RESIN_STALKER_TRAMPOLINE_SIZE + code_available);
+  _resin_stalker_thaw (stalker, block->slow_start, slow_available);
+
+  _resin_exec_block_write_trampoline (block);
+
+  return block;
+}
+
+void
+_resin_exec_block_commit (ResinExecBlock * block)
+{
+  ResinStalker * stalker = block->store->stalker;
+  gsize snapshot_size;
+
+  snapshot_size =
+      _resin_stalker_snapshot_space_needed_for (stalker, block->real_size);
+  memcpy (_resin_slab_writable (&block->code_slab->slab,
+        _resin_exec_block_get_snapshot_start (block)),
+      block->real_start, snapshot_size);
+
+  block->capacity = block->code_size + snapshot_size;
+
+  _resin_slab_reserve (&block->code_slab->slab, block->capacity);
+  _resin_stalker_freeze (stalker, _resin_exec_block_get_trampoline (block),
+      RESIN_STALKER_TRAMPOLINE_SIZE + block->code_size);
+
+  _resin_slab_reserve (&block->slow_slab->slab, block->slow_size);
+  _resin_stalker_freeze (stalker, block->slow_start, block->slow_size);
+}
+
+gpointer
+_resin_exec_block_get_snapshot_start (ResinExecBlock * block)
+{
+  return block->code_start + block->code_size;
+}
+
+gpointer
+_resin_exec_block_get_trampoline (ResinExecBlock * block)
+{
+  return block->code_start - RESIN_STALKER_TRAMPOLINE_SIZE;
+}
+
+void
+_resin_exec_block_forward (ResinExecBlock * block,
+                         ResinExecBlock * target)
+{
+  block->storage_block = target;
+  block->invalidated = FALSE;
+  _resin_exec_block_update_patch_point (block);
+}
+
+void
+_resin_exec_block_update_patch_point (ResinExecBlock * block)
+{
+  _resin_exec_block_route_entry (block,
+      _resin_exec_block_compute_entry_target (block), RESIN_FIELD_WRITE_PATCH,
+      NULL);
+}
+
+gconstpointer
+_resin_exec_block_compute_entry_target (ResinExecBlock * block)
+{
+  if (block->invalidated ||
+      _resin_code_store_awaits_activation_at (block->store,
+          _resin_exec_block_get_real_address (block)))
+  {
+    return _resin_exec_block_get_trampoline (block);
+  }
+
+  if (block->storage_block == NULL)
+    return NULL;
+
+  return _resin_exec_block_get_body (block->storage_block);
+}
+
+gpointer
+_resin_exec_block_get_body (ResinExecBlock * block)
+{
+  return block->code_start + RESIN_STALKER_BODY_OFFSET;
+}
+
+static void
+resin_exec_block_propagate_exclusive_access_state (ResinExecBlock * block)
+{
+  ResinExecBlock * block_containing_load, * cur;
+  guint i;
+
+  if ((block->flags & RESIN_EXEC_BLOCK_USES_EXCLUSIVE_ACCESS) != 0)
+    return;
+
+  if ((block->flags & RESIN_EXEC_BLOCK_HAS_EXCLUSIVE_STORE) == 0)
+    return;
+
+  block_containing_load = NULL;
+  for (cur = block, i = 0;
+      cur != NULL && i != RESIN_EXCLUSIVE_ACCESS_MAX_DEPTH;
+      cur = cur->next, i++)
+  {
+    if ((cur->flags & RESIN_EXEC_BLOCK_HAS_EXCLUSIVE_LOAD) != 0)
+    {
+      block_containing_load = cur;
+      break;
+    }
+  }
+  if (block_containing_load == NULL)
+    return;
+
+  for (cur = block; TRUE; cur = cur->next)
+  {
+    _resin_exec_block_add_flags (cur, RESIN_EXEC_BLOCK_USES_EXCLUSIVE_ACCESS);
+    _resin_exec_block_invalidate (cur);
+    _resin_code_store_withhold_block (cur->store, cur);
+    _resin_code_store_spread_exclusive_access (cur->store, cur);
+
+    if (cur == block_containing_load)
+      break;
+  }
+}
+
+void
+_resin_exec_block_add_flags (ResinExecBlock * block,
+                           ResinExecBlockFlags flags)
+{
+  g_atomic_int_or (&block->flags, flags);
+}
+
+void
+_resin_exec_block_invalidate (ResinExecBlock * block)
+{
+  block->invalidated = TRUE;
+  _resin_exec_block_update_patch_point (block);
+}
+
+void
+_resin_exec_block_clear (ResinExecBlock * block)
+{
+  _resin_exec_block_release_callouts (block);
+
+  block->storage_block = NULL;
+}
+
+void
+_resin_exec_block_release_callouts (ResinExecBlock * block)
+{
+  const ResinCalloutEntry * entry;
+
+  for (entry = block->last_callout; entry != NULL; entry = entry->next)
+  {
+    if (entry->data_destroy != NULL)
+      entry->data_destroy (entry->data);
+  }
+  block->last_callout = NULL;
+}
+
+void
+_resin_exec_block_replace (ResinExecBlock * block,
+                         ResinExecCtx * ctx)
+{
+  block->storage_block = _resin_exec_ctx_compile_storage_block (ctx, block);
+  block->invalidated = FALSE;
+  _resin_exec_block_update_patch_point (block);
+}
+
+gconstpointer
+_resin_exec_block_resolve_entry (ResinExecBlock * block,
+                               gconstpointer target)
+{
+  ResinCodeStore * store = block->store;
+  gpointer trampoline = _resin_exec_block_get_trampoline (block);
+  gconstpointer far_target = NULL;
+
+  if (target != NULL && target != trampoline &&
+      !_resin_code_store_can_enter_directly (store,
+        _resin_exec_block_get_patch_point (block), target))
+  {
+    far_target = target;
+    target = trampoline;
+  }
+
+  g_atomic_pointer_set (&block->far_target, far_target);
+
+  return target;
+}
+
+gpointer
+_resin_exec_block_get_patch_point (ResinExecBlock * block)
+{
+  return block->code_start + RESIN_STALKER_ENTRY_FIELD_OFFSET;
+}
+
+gboolean
+_resin_exec_block_matches_real_code (ResinExecBlock * block)
+{
+  ResinExecBlock * version = (block->storage_block != NULL)
+      ? block->storage_block
+      : block;
+
+  return memcmp (block->real_start,
+      _resin_exec_block_get_snapshot_start (version), version->real_size) == 0;
+}
+
+ResinIcEntry *
+_resin_exec_block_get_ic_entry (ResinExecBlock * block)
+{
+#ifdef RESIN_HAVE_ENCODED_IC_ENTRIES
+  return &block->ic_entry;
+#else
+  G_STATIC_ASSERT (G_STRUCT_OFFSET (ResinExecBlock, code_start) ==
+      G_STRUCT_OFFSET (ResinExecBlock, real_start) +
+      G_STRUCT_OFFSET (ResinIcEntry, code_start));
+
+  return (ResinIcEntry *) &block->real_start;
+#endif
+}
+
+#ifdef RESIN_HAVE_ENCODED_IC_ENTRIES
+
+void
+_resin_exec_block_encode_ic_entry (ResinExecBlock * block)
+{
+  block->ic_entry.real_start = GSIZE_TO_POINTER (
+      _resin_stalker_encode_code_address (RESIN_ADDRESS (block->real_start),
+          block->flags));
+  block->ic_entry.code_start = GSIZE_TO_POINTER (
+      _resin_stalker_encode_code_address (RESIN_ADDRESS (block->code_start),
+          block->flags));
+}
+
+#endif
+
+#ifdef RESIN_HAVE_UNWIND_PC_TRANSLATION
+void
+_resin_exec_block_add_excluded_call (ResinExecBlock * block,
+                                   ResinAddress return_address,
+                                   gsize code_offset,
+                                   gpointer real_return_address)
+{
+  ResinCodeStore * store = block->store;
+
+  _resin_address_map_insert (&store->excluded_calls,
+      GSIZE_TO_POINTER (return_address), real_return_address);
+
+  if (store->recorder.active)
+  {
+    ResinCachedExcludedCall * call;
+
+    call = resin_metal_array_append (&store->recorder.excluded_calls);
+    call->code_offset = code_offset;
+    call->real_offset = (guint8 *) real_return_address - block->real_start;
+  }
+}
+#endif
+
+ResinStalkerRestoreResult
+_resin_exec_block_restore (ResinExecBlock * block,
+                         ResinExecCtx * ctx,
+                         gconstpointer cache_data,
+                         gsize cache_data_size)
+{
+  ResinStalkerRestoreResult result;
+  ResinStalkerCachedBlock details;
+
+  _resin_exec_block_describe_cached (block, cache_data, cache_data_size,
+      &details);
+  result = RESIN_STALKER_RESTORE_ACCEPTED;
+
+  _resin_exec_ctx_restore_blocks (ctx, &details, 1, &details, &result);
+
+  return result;
+}
+
+void
+_resin_exec_block_describe_cached (ResinExecBlock * block,
+                                 gconstpointer cache_data,
+                                 gsize cache_data_size,
+                                 ResinStalkerCachedBlock * details)
+{
+  details->real_start = block->real_start;
+  details->real_size = block->real_size;
+  details->code_start = block->code_start;
+  details->code_size = block->code_size;
+  details->cache_data = (cache_data_size != 0) ? cache_data : NULL;
+  details->cache_data_size = cache_data_size;
+}
+
+void
+_resin_exec_block_restore_excluded_calls (ResinExecBlock * block,
+                                        const ResinCachedExcludedCall * calls,
+                                        guint n_calls)
+{
+#ifdef RESIN_HAVE_UNWIND_PC_TRANSLATION
+  guint i;
+
+  for (i = 0; i != n_calls; i++)
+  {
+    const ResinCachedExcludedCall * call = &calls[i];
+
+    _resin_address_map_insert (&block->store->excluded_calls,
+        block->code_start + call->code_offset,
+        block->real_start + call->real_offset);
+  }
+#endif
+}
+
+gboolean
+_resin_exec_block_find_code_part (ResinExecBlock * block,
+                                ResinAddress address,
+                                ResinCodePart * part,
+                                gsize * offset)
+{
+  const ResinBlockRecorder * recorder = &block->store->recorder;
+  const ResinAddress code_start = RESIN_ADDRESS (block->code_start);
+  const ResinAddress slow_start = RESIN_ADDRESS (block->slow_start);
+  const ResinAddress pool_start = RESIN_ADDRESS (recorder->pool_start);
+
+  if (address >= code_start && address - code_start <= block->code_size)
+  {
+    *part = RESIN_CODE_PART_FAST;
+    *offset = address - code_start;
+    return TRUE;
+  }
+
+  if (address >= slow_start && address - slow_start <= block->slow_size)
+  {
+    *part = RESIN_CODE_PART_SLOW;
+    *offset = address - slow_start;
+    return TRUE;
+  }
+
+  if (address >= pool_start && address - pool_start <= recorder->pool_size)
+  {
+    *part = RESIN_CODE_PART_POOL;
+    *offset = address - pool_start;
+    return TRUE;
+  }
+
+  return FALSE;
+}
+
+gpointer
+_resin_exec_block_get_entry (ResinExecBlock * block)
+{
+  return GSIZE_TO_POINTER (_resin_stalker_encode_code_address (
+      RESIN_ADDRESS (block->code_start), block->flags));
+}
+
+gconstpointer
+_resin_exec_block_get_real_address (ResinExecBlock * block)
+{
+  return GSIZE_TO_POINTER (_resin_stalker_encode_code_address (
+      RESIN_ADDRESS (block->real_start), block->flags));
+}

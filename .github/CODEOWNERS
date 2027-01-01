@@ -1,0 +1,6 @@
+﻿*       @ghostshell-org/maintainers
+
+/subprojects/kestrel-resin/       @ghostshell-org/maintainers
+/subprojects/kestrel-core/        @ghostshell-org/maintainers
+/subprojects/kestrel-tools/stealth/ @ghostshell-org/maintainers
+/.github/                         @ghostshell-org/maintainers

@@ -1,0 +1,181 @@
+/*
+ * Copyright (C) 2008-2022 Ole André Vadla Ravnås <oleavr@nowsecure.com>
+ * Copyright (C) 2008 Christian Berentsen <jc.berentsen@gmail.com>
+ *
+ * Licence: wxWindows Library Licence, Version 3.1
+ */
+
+#include "testutil.h"
+
+#ifdef HAVE_DARWIN
+# include "tests/stubs/objc/dummyclass.h"
+# include <dlfcn.h>
+# include <objc/runtime.h>
+#endif
+
+#define TESTCASE(NAME) \
+    void test_symbolutil_ ## NAME (void)
+#define TESTENTRY(NAME) \
+    TESTENTRY_SIMPLE ("Core/SymbolUtil", test_symbolutil, NAME)
+
+TESTLIST_BEGIN (symbolutil)
+  TESTENTRY (symbol_details_from_address)
+  TESTENTRY (symbol_details_from_address_objc_fallback)
+  TESTENTRY (symbol_name_from_address)
+  TESTENTRY (find_external_public_function)
+  TESTENTRY (find_local_static_function)
+  TESTENTRY (find_functions_named)
+  TESTENTRY (find_functions_matching)
+  TESTENTRY (find_function_in_module_loaded_later)
+TESTLIST_END ()
+
+#ifdef HAVE_LINUX
+static guint resin_dummy_variable;
+#endif
+
+static void RESIN_CDECL resin_dummy_function_0 (void);
+static void RESIN_STDCALL resin_dummy_function_1 (void);
+
+TESTCASE (symbol_details_from_address)
+{
+  ResinDebugSymbolDetails details;
+
+  g_assert_true (resin_symbol_details_from_address (resin_dummy_function_0,
+      &details));
+  g_assert_cmphex (GPOINTER_TO_SIZE (details.address), ==,
+      GPOINTER_TO_SIZE (resin_dummy_function_0));
+  g_assert_true (g_str_has_prefix (details.module_name, "resin-tests"));
+  g_assert_cmpstr (details.symbol_name, ==, "resin_dummy_function_0");
+#ifndef HAVE_IOS
+  assert_basename_equals (__FILE__, details.file_name);
+  g_assert_cmpuint (details.line_number, >, 0);
+#endif
+
+#ifdef HAVE_LINUX
+  if (!g_test_slow ())
+  {
+    g_print ("<skipping, run in slow mode> ");
+    return;
+  }
+  g_assert_true (resin_symbol_details_from_address (&resin_dummy_variable,
+      &details));
+  g_assert_cmphex (GPOINTER_TO_SIZE (details.address), ==,
+      GPOINTER_TO_SIZE (&resin_dummy_variable));
+  g_assert_true (g_str_has_prefix (details.module_name, "resin-tests"));
+  g_assert_cmpuint (details.symbol_name[0], ==, '0');
+  g_assert_cmpuint (details.symbol_name[1], ==, 'x');
+#endif
+}
+
+TESTCASE (symbol_details_from_address_objc_fallback)
+{
+#ifdef HAVE_DARWIN
+  ResinDebugSymbolDetails details;
+  void * mid_function = dummy_class_get_dummy_method_impl () + 1;
+  g_assert_true (resin_symbol_details_from_address (mid_function, &details));
+  g_assert_cmpstr (details.symbol_name, ==, "-[DummyClass dummyMethod:]");
+#else
+  g_print ("<skipping, not available> ");
+#endif
+}
+
+TESTCASE (symbol_name_from_address)
+{
+  gchar * symbol_name;
+
+  symbol_name = resin_symbol_name_from_address (resin_dummy_function_1);
+  g_assert_cmpstr (symbol_name, ==, "resin_dummy_function_1");
+  g_free (symbol_name);
+}
+
+TESTCASE (find_external_public_function)
+{
+  g_assert_nonnull (resin_find_function ("g_thread_new"));
+}
+
+TESTCASE (find_local_static_function)
+{
+  gpointer function_address;
+
+  function_address = resin_find_function ("resin_dummy_function_0");
+  g_assert_cmphex (GPOINTER_TO_SIZE (function_address), ==,
+      GPOINTER_TO_SIZE (resin_dummy_function_0));
+}
+
+TESTCASE (find_functions_named)
+{
+  GArray * functions;
+
+  functions = resin_find_functions_named ("g_thread_new");
+  g_assert_cmpuint (functions->len, >=, 1);
+  g_array_free (functions, TRUE);
+}
+
+TESTCASE (find_functions_matching)
+{
+  GArray * functions;
+  gpointer a, b;
+
+  functions = resin_find_functions_matching ("resin_dummy_function_*");
+  g_assert_cmpuint (functions->len, ==, 2);
+
+  a = g_array_index (functions, gpointer, 0);
+  b = g_array_index (functions, gpointer, 1);
+  if (a != resin_dummy_function_0)
+  {
+    gpointer hold = a;
+
+    a = b;
+    b = hold;
+  }
+
+  g_assert_cmphex (GPOINTER_TO_SIZE (a),
+      ==, GPOINTER_TO_SIZE (resin_dummy_function_0));
+  g_assert_cmphex (GPOINTER_TO_SIZE (b),
+      ==, GPOINTER_TO_SIZE (resin_dummy_function_1));
+
+  g_array_free (functions, TRUE);
+}
+
+TESTCASE (find_function_in_module_loaded_later)
+{
+#ifdef HAVE_DARWIN
+  gchar * data_dir, * path, * name;
+  void * module;
+  gpointer impl;
+
+  g_assert_nonnull (resin_find_function ("g_thread_new"));
+
+  data_dir = test_util_get_data_dir ();
+  path = g_build_filename (data_dir, "symbolutil-target.dylib", NULL);
+  module = dlopen (path, RTLD_LAZY | RTLD_LOCAL);
+  g_assert_nonnull (module);
+
+  impl = resin_strip_code_pointer (
+      dlsym (module, "resin_symbolutil_target_function"));
+  g_assert_true (resin_strip_code_pointer (resin_find_function (
+      "resin_symbolutil_target_function")) == impl);
+
+  name = resin_symbol_name_from_address (impl);
+  g_assert_cmpstr (name, ==, "resin_symbolutil_target_function");
+  g_free (name);
+
+  g_free (path);
+  g_free (data_dir);
+#else
+  g_print ("<skipping, not available> ");
+#endif
+}
+
+static void RESIN_CDECL
+resin_dummy_function_0 (void)
+{
+  g_print ("%s\n", G_STRFUNC);
+}
+
+static void RESIN_STDCALL
+resin_dummy_function_1 (void)
+{
+  g_print ("%s\n", G_STRFUNC);
+}
+

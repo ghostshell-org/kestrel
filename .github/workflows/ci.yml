@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows-x64:
+    name: Build (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Prepare npm tooling
+        shell: pwsh
+        run: |
+          npm install -g prebuild-install
+          python -m pip install --upgrade pip setuptools wheel
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          python -c "import sys; sys.path.insert(0, sys.argv[1]); from releng.meson_configure import main; main()" .
+
+      - name: Compile
+        shell: pwsh
+        run: |
+          python -c "import sys; sys.path.insert(0, sys.argv[1]); from releng.meson_make import main; main()" . .\build
+
+      - name: Smoke test (import + attach + RPC)
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = "$PWD\build\subprojects\kestrel-python"
+          @'
+          import subprocess, sys
+          import kestrel
+          print("kestrel", kestrel.__version__)
+          target = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"])
+          try:
+              dev = kestrel.get_local_device()
+              session = dev.attach(target.pid)
+              script = session.create_script("rpc.exports = { ping: () => 'pong-' + Process.arch }")
+              script.load()
+              rv = script.exports_sync.ping()
+              assert rv == "pong-x64", rv
+              session.detach()
+          finally:
+              target.kill()
+          print("smoke OK")
+          '@ | Set-Content -Encoding UTF8 "$env:RUNNER_TEMP\kestrel-smoke.py"
+          python "$env:RUNNER_TEMP\kestrel-smoke.py"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kestrel-windows-x64
+          path: |
+            build/subprojects/kestrel-python/kestrel
+            build/subprojects/kestrel-core/lib/agent/kestrel-agent.dll
+            build/subprojects/kestrel-core/src/kestrel-helper.exe
+            subprojects/kestrel-tools/stealth/silenthook.js
+          if-no-files-found: warn
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Python syntax
+        run: |
+          python -m compileall -q releng subprojects/kestrel-python subprojects/kestrel-tools/kestrel_tools
+      - name: JS syntax (stealth)
+        run: node --check subprojects/kestrel-tools/stealth/silenthook.js

@@ -1,0 +1,8 @@
+{
+  global:
+    kestrel_agent_main;
+    kestrel_prospero_agent_args;
+
+  local:
+    *;
+};

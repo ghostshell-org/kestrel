@@ -1,0 +1,12 @@
+.idea/
+/build/
+/deps/
+/subprojects/*
+!/subprojects/
+!/subprojects/kestrel-core.wrap
+obj
+bin
+*.user
+src/Kestrel.NET.Bindings/Internal
+src/Kestrel.NET.Bindings/Public
+src/Kestrel.NET/Generated

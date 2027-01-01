@@ -1,0 +1,4 @@
+/build/
+/deps/
+/resin/backend-darwin/helpers/build/
+/subprojects/*

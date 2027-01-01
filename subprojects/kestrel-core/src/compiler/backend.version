@@ -1,0 +1,7 @@
+{
+  global:
+    _kestrel_compiler_backend_*;
+
+  local:
+    *;
+};

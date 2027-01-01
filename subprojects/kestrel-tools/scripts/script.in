@@ -1,0 +1,9 @@
+#!@PYTHON@
+
+import sys
+sys.path.insert(1, '@pythondir@')
+
+import kestrel_tools.@module@
+
+if __name__ == '__main__':
+    kestrel_tools.@module@.main()

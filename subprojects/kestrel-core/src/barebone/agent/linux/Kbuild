@@ -1,0 +1,16 @@
+MODULE_NAME ?= kestrel-agent
+
+obj-m += $(MODULE_NAME).o
+
+$(MODULE_NAME)-y := kestrel-kmod.o kestrel-agent-image.o
+
+AFLAGS_kestrel-agent-image.o := -DKESTREL_AGENT_IMAGE='"$(KESTREL_AGENT_IMAGE)"'
+
+kestrel-header-has = $(if $(shell grep -ls '$(2)' $(srctree)/$(1)),-D$(3))
+ccflags-y += $(call kestrel-header-has,include/linux/sched.h,list_head[[:space:]]*thread_group;,KESTREL_HAVE_TASK_THREAD_GROUP)
+ccflags-y += $(call kestrel-header-has,include/linux/sched/signal.h,int[[:space:]]*quick_threads;,KESTREL_HAVE_SIGNAL_QUICK_THREADS)
+ccflags-y += $(call kestrel-header-has,include/linux/fs_struct.h,spinlock_t[[:space:]]*lock;,KESTREL_HAVE_FS_STRUCT_LOCK)
+ccflags-y += $(call kestrel-header-has,arch/$(SRCARCH)/include/asm/current.h,struct[[:space:]]*pcpu_hot[[:space:]]*{,KESTREL_HAVE_PCPU_HOT)
+ccflags-y += $(call kestrel-header-has,arch/$(SRCARCH)/include/asm/processor.h,vl_onexec\[ARM64_VEC_MAX\],KESTREL_HAVE_VECTOR_LENGTHS)
+
+$(obj)/kestrel-agent-image.o: $(KESTREL_AGENT_IMAGE)

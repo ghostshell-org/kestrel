@@ -1,0 +1,80 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to release (e.g. v17.32.3)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows-x64:
+    name: Build & publish (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Prepare npm tooling
+        shell: pwsh
+        run: |
+          npm install -g prebuild-install
+          python -m pip install --upgrade pip setuptools wheel
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          python -c "import sys; sys.path.insert(0, sys.argv[1]); from releng.meson_configure import main; main()" .
+
+      - name: Compile
+        shell: pwsh
+        run: |
+          python -c "import sys; sys.path.insert(0, sys.argv[1]); from releng.meson_make import main; main()" . .\build
+
+      - name: Stage dist
+        shell: pwsh
+        run: |
+          $dist = "dist\kestrel-windows-x64"
+          New-Item -ItemType Directory -Force "$dist\python\kestrel", "$dist\bin", "$dist\stealth" | Out-Null
+          Copy-Item build\subprojects\kestrel-python\kestrel\__init__.py, `
+                    build\subprojects\kestrel-python\kestrel\aio.py, `
+                    build\subprojects\kestrel-python\kestrel\_kestrel.pyd, `
+                    build\subprojects\kestrel-python\kestrel\_kestrel.pyi "$dist\python\kestrel\"
+          Copy-Item build\subprojects\kestrel-core\lib\agent\kestrel-agent.dll "$dist\bin\kestrel-agent-x86_64.dll"
+          Copy-Item build\subprojects\kestrel-core\src\kestrel-helper.exe "$dist\bin\kestrel-helper-x86_64.exe"
+          Copy-Item subprojects\kestrel-tools\stealth\silenthook.js "$dist\stealth\"
+          Copy-Item README.md, COPYING "$dist\"
+          Compress-Archive -Path "$dist\*" -DestinationPath "dist\kestrel-windows-x64.zip" -Force
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.event.inputs.tag }}" ; if (-not $tag) { $tag = "${{ github.ref_name }}" }
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag dist\kestrel-windows-x64.zip --title "Kestrel $tag" --generate-notes
+          } else {
+            gh release upload $tag dist\kestrel-windows-x64.zip --clobber
+          }

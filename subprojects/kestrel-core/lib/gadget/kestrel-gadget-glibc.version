@@ -1,0 +1,11 @@
+KESTREL_1.0 {
+  local:
+    *;
+};
+
+GLIBC_2.2.5 {
+  local:
+    fopen*;
+    fseeko*;
+    ftello*;
+} KESTREL_1.0;

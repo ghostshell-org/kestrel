@@ -1,0 +1,7 @@
+{
+  global:
+    kestrel_agent_main;
+
+  local:
+    *;
+};

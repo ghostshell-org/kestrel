@@ -1,0 +1,16 @@
+*.pyc
+*.tsbuildinfo
+/*.egg-info/
+/agents/*/node_modules/
+/apps/*/.vite/
+/apps/*/dist/
+/apps/*/node_modules/
+/apps/*/yarn.lock
+/bridges/node_modules/
+/build/
+/deps/
+/dist/
+/kestrel_tools/*.zip
+/kestrel_tools/*_agent.js
+/kestrel_tools/bridges/
+__handlers__/

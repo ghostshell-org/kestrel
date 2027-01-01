@@ -1,0 +1,65 @@
+option('kestrel_tools',
+  type: 'feature',
+  value: 'auto',
+  description: 'Build CLI tools, like kestrel, kestrel-trace, etc.',
+)
+
+option('graft_tool',
+  type: 'feature',
+  value: 'auto',
+  description: 'Build resin-graft tool',
+)
+
+option('gadget',
+  type: 'feature',
+  value: 'auto',
+  description: 'Build kestrel-gadget',
+)
+
+option('server',
+  type: 'feature',
+  value: 'auto',
+  description: 'Build kestrel-server',
+)
+
+option('portal',
+  type: 'feature',
+  value: 'disabled',
+  description: 'Build kestrel-portal',
+)
+
+option('inject',
+  type: 'feature',
+  value: 'auto',
+  description: 'Build kestrel-inject',
+)
+
+option('kestrel_net',
+  type: 'feature',
+  value: 'disabled',
+  description: 'Build .NET bindings',
+)
+
+option('kestrel_node',
+  type: 'feature',
+  value: 'disabled',
+  description: 'Build Node.js bindings',
+)
+
+option('kestrel_python',
+  type: 'feature',
+  value: 'auto',
+  description: 'Build Python bindings',
+)
+
+option('kestrel_swift',
+  type: 'feature',
+  value: 'disabled',
+  description: 'Build Swift bindings',
+)
+
+option('kestrel_qml',
+  type: 'feature',
+  value: 'disabled',
+  description: 'Build QML bindings',
+)

@@ -1,0 +1,19 @@
+﻿# Normalize line endings on checkout per file type
+* text=auto
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.sh text eol=lf
+*.py text eol=lf
+*.c text eol=lf
+*.h text eol=lf
+*.vala text eol=lf
+*.js text eol=lf
+*.ts text eol=lf
+*.md text eol=lf
+
+# Vendored / generated - do not count in language stats
+subprojects/kestrel-resin/releng/** linguist-vendored
+subprojects/*/releng/** linguist-vendored
+subprojects/kestrel-core/src/compiler/node_modules/** linguist-vendored
+subprojects/kestrel-core/libs/** linguist-vendored
