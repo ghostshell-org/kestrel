@@ -1,16 +1,8 @@
 ﻿version: 2
 updates:
+  # Keep GitHub Actions versions fresh.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "weekly"
-  - package-ecosystem: "npm"
-    directory: "/subprojects/kestrel-tools/agents/fs"
-    schedule:
       interval: "monthly"
-    open-pull-requests-limit: 3
-  - package-ecosystem: "pip"
-    directory: "/subprojects/kestrel-python"
-    schedule:
-      interval: "monthly"
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 5
