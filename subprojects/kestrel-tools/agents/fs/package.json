@@ -13,6 +13,6 @@
         "@types/frida-gum": "^19.13.0",
         "@types/node": "^18.11.9",
         "frida-compile": "^19.1.0",
-        "frida-remote-stream": "^6.0.2"
+        "frida-remote-stream": "^6.0.3"
     }
 }
