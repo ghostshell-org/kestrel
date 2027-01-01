@@ -71,7 +71,7 @@ jobs:
           python "$env:RUNNER_TEMP\kestrel-smoke.py"
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: kestrel-windows-x64
           path: |
